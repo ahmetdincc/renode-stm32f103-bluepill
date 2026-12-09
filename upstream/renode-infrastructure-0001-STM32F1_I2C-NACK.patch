@@ -1,0 +1,54 @@
+From 6d7a83815a8c7c04cad7043e1c8a6ab413b77a1e Mon Sep 17 00:00:00 2001
+From: Ahmet <241377119+ahmetdincc@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 11:48:45 +0000
+Subject: [PATCH] [#1126] STM32F1_I2C: Do not clear AF on SR1 read and handle STOP
+ after a NACK
+
+On the STM32F1 the AF flag in I2C_SR1 is rc_w0: it is cleared only when
+software writes 0 to it. The HAL reads SR1 several times while checking
+ADDR and AF, so clearing AF on read made it miss an address NACK.
+
+Setting STOP while no transfer is in progress (after the address was
+NACKed) now only clears the bit. Previously the bit stayed set and the
+next START was ignored.
+
+Together this makes HAL_I2C_IsDeviceReady() on an address with no device
+return HAL_ERROR, as on hardware, instead of HAL_TIMEOUT.
+---
+ .../Peripherals/Peripherals/I2C/STM32F1_I2C.cs      | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/Emulator/Peripherals/Peripherals/I2C/STM32F1_I2C.cs b/src/Emulator/Peripherals/Peripherals/I2C/STM32F1_I2C.cs
+index d449212..0b6f9b4 100644
+--- a/src/Emulator/Peripherals/Peripherals/I2C/STM32F1_I2C.cs
++++ b/src/Emulator/Peripherals/Peripherals/I2C/STM32F1_I2C.cs
+@@ -142,6 +142,17 @@ private void DefineRegisters()
+ 
+                     bool HandleStop(ulong oldVal, ulong newVal)
+                     {
++                        // STOP with no transfer in progress, e.g. right after the address was NACKed:
++                        // the hardware only generates the STOP condition and clears the bit
++                        if(dataState == DataState.Idle)
++                        {
++                            this.DebugLog("STOP with no transfer in progress");
++                            stop.Value = false;
++                            mode.Value = Mode.Slave;
++                            UpdateIdle();
++                            return false;
++                        }
++
+                         if(dataDirection.Value == Direction.Transmit)
+                         {
+                             if(data.Count > 0)
+@@ -298,7 +309,7 @@ void HandleStart(bool isRestart)
+                 .WithFlag(7, out txDataEmpty, FieldMode.Read, name: "TxE")
+                 .WithTaggedFlag("BERR", 8)
+                 .WithTaggedFlag("ARLO", 9)
+-                .WithFlag(10, out acknowledgeFailure, FieldMode.ReadToClear | FieldMode.WriteZeroToClear, name: "AF")
++                .WithFlag(10, out acknowledgeFailure, FieldMode.Read | FieldMode.WriteZeroToClear, name: "AF") // rc_w0 (RM0008), not cleared by reading SR1
+                 .WithTaggedFlag("OVR", 11)
+                 .WithTaggedFlag("PECERR", 12)
+                 .WithReservedBits(13, 1)
+-- 
+2.43.0
+
